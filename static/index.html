@@ -402,7 +402,7 @@ textarea:focus-visible,input:focus-visible,select:focus-visible{outline:3px soli
         <label><input type="radio" name="agent" value="muse"><span>Muse</span></label>
        </div>
       </fieldset>
-      <p id="museNote" class="note" hidden>Muse tasks wait in the queue until Muse claims them through the existing chat/SSH bridge.</p>
+      <p id="museNote" class="note" hidden>Muse will be woken automatically and should claim this task within about 30 seconds.</p>
       <details class="acc" id="accDet"><summary>Acceptance criteria (optional)</summary><label for="acceptance" class="sr">Acceptance criteria</label><textarea id="acceptance" rows="2" placeholder="How will we know it is done?"></textarea></details>
      <label class="chk"><input type="checkbox" id="confirmChk"> I confirm this task should run on my local machine</label>
      <button type="submit" id="sendBtn" class="btn pri" disabled>Send task</button>
@@ -472,7 +472,7 @@ function tsort(a){return a.filter(Boolean).slice().sort((x,y)=>tact(y)-tact(x));
 function currentTask(ts){const order=['running','waiting_muse','waiting_approval','queued','paused_quota'];for(const s of order){const t=ts.find(x=>x.status===s);if(t)return t;}return null;}
 function tasksFor(k){const l=S0&&Array.isArray(S0.tasks)?S0.tasks:[];return tsort(l.filter(t=>t&&(t.agent===k||(!t.agent&&t.requested_agent===k))));}
 function num(v){if(typeof v==='string'&&v.trim()!=='')v=+v;return typeof v==='number'&&isFinite(v)?v:null;}
-function qFresh(q){if(!q)return false;const u=tms(q.updated_at),r=tms(q.resets_at);return isFinite(u)&&Date.now()-u<15*60000&&(!isFinite(r)||r>Date.now()-300000);}
+function qFresh(q){if(!q)return false;const u=tms(q.updated_at),r=tms(q.resets_at);const maxAge=q.source==='muse-subscription'?6*3600000:15*60000;return isFinite(u)&&Date.now()-u<maxAge&&(!isFinite(r)||r>Date.now()-300000);}
 function qRem(q){if(!q||!qFresh(q))return null;const r=num(q.remaining_percent);if(r!=null)return Math.max(0,Math.min(100,r));const u=num(q.used_percent);return u!=null?Math.max(0,Math.min(100,100-u)):null;}
 function keep(container,scroller,fn){const a=document.activeElement;const fk=a&&container.contains(a)?a.getAttribute('data-fk'):null;const st=scroller?scroller.scrollTop:0;fn();if(scroller)scroller.scrollTop=st;if(fk){const n=container.querySelector('[data-fk="'+CSS.escape(fk)+'"]');if(n)n.focus({preventScroll:true});}}
 function msg(el,t,err){el.textContent=t;el.classList.toggle('err',!!err);}
@@ -733,7 +733,7 @@ function renderQuota(){AG.forEach(k=>{const q=S0&&S0.quota?S0.quota[k]:null,rem=
  const t=rem==null?'Unknown':Math.round(rem)+'% left';if($('qpct-'+k).textContent!==t)$('qpct-'+k).textContent=t;
  bar.className='qbar'+(rem==null?' un':rem<15?' cr':rem<40?' lo':'');$('qfill-'+k).style.width=(rem||0)+'%';bar.setAttribute('aria-label','Remaining quota '+t);
  const rs='Resets: '+(conn==='ok'&&q?fmt(q.resets_at):'Unknown');if($('qreset-'+k).textContent!==rs)$('qreset-'+k).textContent=rs;
- const sc=$('qsrc-'+k);if(sc){let s='Source: '+val(q&&q.source);if(k==='claude'&&q&&Array.isArray(q.windows)&&q.windows.length)s+=' · '+q.windows.map(w=>(w.label==='five_hour'?'5h':w.label==='seven_day'?'7d':txt(w.label))+' '+(num(w.remaining_percent)==null?'Unknown':Math.round(num(w.remaining_percent))+'% left')).join(' · ');if(q&&q.updated_at&&!qFresh(q))s+=' · stale';if(sc.textContent!==s)sc.textContent=s;}});}
+ const sc=$('qsrc-'+k);if(sc){let s='Source: '+val(q&&q.source);if((k==='claude'||k==='muse')&&q&&Array.isArray(q.windows)&&q.windows.length)s+=' · '+q.windows.map(w=>(w.label==='five_hour'?'5h':w.label==='seven_day'?'7d':w.label==='weekly'?'weekly':w.label==='extra_tokens'?'extra':txt(w.label))+' '+(num(w.remaining_percent)==null?'Unknown':Math.round(num(w.remaining_percent))+'% left')).join(' · ');if(q&&q.updated_at&&!qFresh(q))s+=' · stale';if(sc.textContent!==s)sc.textContent=s;}});}
 function taskBody(t,pre){const id=txt(t.id),b=h('div',{class:'tb'}),kv=h('dl',{class:'kv'});const add=(k,v)=>kv.append(h('dt',null,k),h('dd',null,v));
  add('Task',txt(t.prompt)||'Unknown');add('Acceptance',txt(t.acceptance)||'None');add('Agent',agentName(t.agent));if(t.requested_agent!=null)add('Requested',agentName(t.requested_agent));
  add('Status',stLabel(t.status));add('Workspace',val(t.workspace));add('Exit code',val(t.exit_code));add('Runs',val(t.run_count));

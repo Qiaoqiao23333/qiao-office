@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from app import TaskManager, add_event, find_task, now_iso, state_view
+from app import TaskManager, add_event, clamp_percent, find_task, now_iso, state_view
 
 
 def project_root() -> Path:
@@ -47,8 +47,51 @@ def main(argv=None) -> int:
     fail.add_argument("task_id")
     fail.add_argument("--error", required=True)
 
+    quota = sub.add_parser("quota", help="Record Muse subscription usage read by Muse")
+    quota.add_argument("--used", type=float, required=True)
+    quota.add_argument("--resets-at", required=True)
+    quota.add_argument("--extra-used", type=float)
+    quota.add_argument("--extra-note", default="")
+
     args = parser.parse_args(argv)
     manager = TaskManager(project_root())
+
+    if args.command == "quota":
+        used = clamp_percent(args.used)
+        extra_used = clamp_percent(args.extra_used) if args.extra_used is not None else None
+        if used is None or (args.extra_used is not None and extra_used is None):
+            print("used percent must be from 0 to 100", file=sys.stderr)
+            return 1
+        windows = [{
+            "label": "weekly",
+            "used_percent": used,
+            "remaining_percent": round(100.0 - used, 2),
+            "window_minutes": 10080,
+            "resets_at": args.resets_at,
+        }]
+        if extra_used is not None:
+            windows.append({
+                "label": "extra_tokens",
+                "used_percent": extra_used,
+                "remaining_percent": round(100.0 - extra_used, 2),
+                "window_minutes": None,
+                "resets_at": None,
+            })
+        payload = {
+            "source": "muse-subscription",
+            "used_percent": used,
+            "remaining_percent": round(100.0 - used, 2),
+            "resets_at": args.resets_at,
+            "windows": windows,
+            "updated_at": now_iso(),
+            "note": ("Muse subscription usage read by Muse. " + str(args.extra_note)[:300]).strip(),
+            "status": "allowed" if used < 100 else "rate_limited",
+        }
+        def set_quota(state):
+            state["quota"]["muse"] = payload
+            return payload
+        print_json(manager.store.update(set_quota))
+        return 0
 
     if args.command == "list":
         print_json(state_view(manager))

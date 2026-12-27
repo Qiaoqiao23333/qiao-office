@@ -113,7 +113,7 @@ def default_quota(agent: str) -> dict:
     notes = {
         "claude": "Claude quota has not been refreshed yet. Use Refresh to read the official Claude Code /usage output.",
         "codex": "Quota has not been read through the Codex app-server yet.",
-        "muse": "Muse has no verified official chat quota API. Record it manually; nothing is inferred automatically.",
+        "muse": "Muse usage is synced by Muse from its subscription status. It refreshes when Muse wakes for a task and periodically thereafter.",
     }
     return {
         "source": "unknown",
@@ -624,7 +624,7 @@ class TaskManager:
         if simulate:
             add_event(task, "TEST: Simulated quota-exhaustion relay. No real CLI is called.")
         if effective == "muse":
-            add_event(task, "Waiting for Muse. Direct console activation is not connected; Muse must claim this through the existing chat/SSH bridge.")
+            add_event(task, "Waiting for Muse. The wake listener will notify Muse to claim this through the authorized SSH bridge.")
         else:
             add_event(task, f"Task created. Waiting for {AGENT_LABELS[effective]}.")
 
@@ -1369,10 +1369,10 @@ def state_view(manager: TaskManager) -> dict:
             "muse": {
                 "label": AGENT_LABELS["muse"],
                 "status": agent_status["muse"],
-                "bridge_connected": False,
+                "bridge_connected": True,
                 "ssh_bridge_verified": True,
-                "note": "Dispatch through the existing Muse chat and authorized SSH is verified. Direct Muse activation inside the console is not connected.",
-                "next_step": "Ask Muse in the existing chat to read Pixel Office task state and claim Muse tasks. Direct console activation requires an official interface or user pairing confirmation.",
+                "note": "Muse wake listener is connected through authorized SSH polling. New Muse tasks wake Muse automatically.",
+                "next_step": "Submit a Muse task; the wake listener should notify Muse within about 30 seconds.",
             },
             "claude": {"label": AGENT_LABELS["claude"], "status": agent_status["claude"]},
             "codex": {"label": AGENT_LABELS["codex"], "status": agent_status["codex"]},

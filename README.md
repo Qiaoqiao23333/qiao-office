@@ -140,3 +140,7 @@ The office scene includes a clickable TASK BOARD showing the live count and firs
 ## Claude quota
 
 Use Refresh beside Claude Code in the quota panel. Pixel Office runs the official `claude -p /usage` command locally, parses only the five-hour and seven-day used percentages and reset times, and displays the limiting remaining percentage plus both windows. Stale data is labeled and shown as Unknown after 15 minutes.
+
+## Muse wake-up and usage
+
+Muse checks Pixel Office through the authorized SSH bridge about every 30 seconds. Submitting a Muse task in the console wakes Muse automatically to claim and execute it; no chat prompt is needed. Muse subscription usage is synced by Muse into the quota panel when it wakes and about every 6 hours.
