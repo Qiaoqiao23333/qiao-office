@@ -132,3 +132,7 @@ The console UI is in English and uses a single-screen client-style layout: offic
 ## 2.5D isometric office
 
 The frontend is a top-down 2.5D isometric 16-bit pixel office with three workstations, a glass meeting room, coffee area, city windows, and a roaming orange-and-white cat. Character position/action is derived only from real backend agent/task state; unknown quota remains Unknown. Click a nameplate to inspect tasks, logs, quota/reset, and relay records. The operations panel can be collapsed. Codex review: `CODEX_REVIEW_ISO.md`.
+
+## In-office task board
+
+The office scene includes a clickable TASK BOARD showing the live count and first ongoing tasks. Clicking it zoom-ins to a full board listing all ongoing tasks grouped by status, with expandable details and stop actions. Unknown or stale state is labeled instead of showing fabricated tasks.
