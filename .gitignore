@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+runtime/
+data/state.json
+data/state.lock
+tasks/
+frontend-*.html.bak
+static/index.iso.html
+static/index.iso.head.html
+static/index.iso.full.html
