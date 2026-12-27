@@ -146,6 +146,20 @@ class PixelOfficeTests(unittest.TestCase):
         self.assertIsNone(link["sha256"])
         self.assertNotIn("secret", app.workspace_text_context(workspace))
 
+    def test_claude_usage_parser_whitelist(self):
+        quota = app.parse_claude_usage(
+            "Current session: 15% used · 49m of 5h · resets Dec 28 at 2:40am (Europe/Berlin)\n"
+            "Current week (all models): 19% used · day 5 of 7 · resets Dec 30 at 7pm (Europe/Berlin)\n"
+            "private@example.com",
+            now=app.datetime(2026, 12, 27, 22, 30, tzinfo=app.ZoneInfo("Europe/Berlin")),
+        )
+        self.assertEqual(quota["source"], "claude-usage")
+        self.assertEqual(quota["used_percent"], 19.0)  # limiting weekly window
+        self.assertEqual(quota["remaining_percent"], 81.0)
+        self.assertEqual([w["label"] for w in quota["windows"]], ["five_hour", "seven_day"])
+        self.assertEqual(quota["windows"][1]["remaining_percent"], 81.0)
+        self.assertNotIn("private", app.json.dumps(quota))
+
     def test_http_security_and_simulated_task(self):
         server = app.create_server(self.root, port=0, token="test-token-123")
         port = server.server_address[1]

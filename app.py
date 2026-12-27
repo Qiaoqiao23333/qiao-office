@@ -25,7 +25,8 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,6 +42,7 @@ MAX_OUTPUT_CHARS = 60_000
 MAX_RESULT_CHARS = 60_000
 CLAUDE_BIN = Path.home() / ".local" / "bin" / "claude"
 CODEX_BIN = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+CLAUDE_QUOTA_LOCK = threading.Lock()
 AGENT_LABELS = {
     "muse": "Muse · Project manager",
     "claude": "Claude Code · Engineer",
@@ -109,7 +111,7 @@ def sanitize_text(text: str) -> str:
 
 def default_quota(agent: str) -> dict:
     notes = {
-        "claude": "No automatic quota data yet. If a Claude task returns rate_limit_info in stream-json, it will be recorded here; you can also update it manually from the official interface.",
+        "claude": "Claude quota has not been refreshed yet. Use Refresh to read the official Claude Code /usage output.",
         "codex": "Quota has not been read through the Codex app-server yet.",
         "muse": "Muse has no verified official chat quota API. Record it manually; nothing is inferred automatically.",
     }
@@ -395,6 +397,78 @@ def parse_claude_rate_limit_info(info: dict):
         "updated_at": now_iso(),
         "note": f"Claude stream-json rate_limit_info status: {status or 'unknown'}. Only allowlisted fields are saved.",
         "status": status,
+    }
+
+
+def parse_claude_usage(text: str, now: datetime | None = None):
+    """Whitelist-only parser for official Claude Code `/usage` text."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 64 * 1024:
+        return None
+    text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    months = {m: i for i, m in enumerate(
+        ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+    specs = [
+        ("five_hour", 300, r"Current session\s*:\s*([0-9]+(?:\.[0-9]+)?)%\s+used\b[^\n]*?resets\s+([A-Za-z]{3,9})\.?\s+([0-9]{1,2})(?:st|nd|rd|th)?(?:,?\s+([0-9]{4}))?\s+at\s+([0-9]{1,2})(?::([0-9]{2}))?\s*([ap])\.?m\.?\s*\(([A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+){0,2})\)"),
+        ("seven_day", 10080, r"Current week\s*\(all models\)\s*:\s*([0-9]+(?:\.[0-9]+)?)%\s+used\b[^\n]*?resets\s+([A-Za-z]{3,9})\.?\s+([0-9]{1,2})(?:st|nd|rd|th)?(?:,?\s+([0-9]{4}))?\s+at\s+([0-9]{1,2})(?::([0-9]{2}))?\s*([ap])\.?m\.?\s*\(([A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+){0,2})\)"),
+    ]
+    windows = []
+    for label, minutes, pattern in specs:
+        match = re.search(pattern, text, re.I)
+        if not match:
+            continue
+        raw_used = float(match.group(1))
+        if raw_used > 100:
+            continue
+        used = clamp_percent(raw_used)
+        month_name = match.group(2).lower()
+        month = months.get(month_name[:3]) if month_name in {
+            "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june",
+            "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december",
+        } else None
+        if used is None or month is None or not (1 <= int(match.group(5)) <= 12):
+            continue
+        try:
+            tz = ZoneInfo(match.group(8))
+        except (ZoneInfoNotFoundError, ValueError, KeyError, OSError):
+            continue
+        hour = int(match.group(5)) % 12 + (12 if match.group(7).lower() == "p" else 0)
+        minute = int(match.group(6) or 0)
+        local_now = current.astimezone(tz)
+        years = [int(match.group(4))] if match.group(4) else [local_now.year, local_now.year + 1]
+        resets = None
+        for year in years:
+            try:
+                candidate = datetime(year, month, int(match.group(3)), hour, minute, tzinfo=tz)
+            except ValueError:
+                continue
+            if local_now - timedelta(minutes=5) <= candidate <= local_now + timedelta(minutes=minutes + 60):
+                resets = candidate
+                break
+        if resets is None:
+            continue
+        windows.append({
+            "label": label,
+            "used_percent": used,
+            "remaining_percent": round(100.0 - used, 2),
+            "window_minutes": minutes,
+            "resets_at": resets.astimezone().isoformat(timespec="seconds"),
+        })
+    if not windows:
+        return None
+    primary = min(windows, key=lambda w: w["remaining_percent"])
+    return {
+        "source": "claude-usage",
+        "used_percent": primary["used_percent"],
+        "remaining_percent": primary["remaining_percent"],
+        "resets_at": primary["resets_at"],
+        "windows": windows,
+        "updated_at": now_iso(),
+        "note": "Read from the official Claude Code /usage output. Only allowlisted quota fields are saved.",
+        "status": "allowed" if primary["remaining_percent"] > 0 else "rate_limited",
+        "limiting_window": primary["label"],
     }
 
 
@@ -1138,6 +1212,41 @@ class TaskManager:
         error = "" if exit_code == 0 else (transcript[-8000:] or "Codex CLI failed.")
         return {"exit_code": exit_code, "result": result, "error": error}
 
+
+    def refresh_claude_quota(self, timeout: float = 30.0) -> dict:
+        """Read Claude quota from the official Claude Code /usage command."""
+        if not CLAUDE_QUOTA_LOCK.acquire(blocking=False):
+            raise RuntimeError("Claude quota refresh is already running")
+        try:
+            return self._refresh_claude_quota_locked(timeout)
+        finally:
+            CLAUDE_QUOTA_LOCK.release()
+
+    def _refresh_claude_quota_locked(self, timeout: float) -> dict:
+        try:
+            proc = subprocess.run(
+                [str(CLAUDE_BIN), "-p", "--output-format", "text", "/usage"],
+                cwd=str(self.root),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout,
+                start_new_session=True,
+                env=clean_env(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Claude /usage timed out") from exc
+        except OSError as exc:
+            raise RuntimeError("Claude /usage could not start") from exc
+        if proc.returncode != 0:
+            raise RuntimeError(f"Claude /usage failed with exit {proc.returncode}")
+        quota = parse_claude_usage(proc.stdout or "")
+        if quota is None:
+            raise RuntimeError("Claude /usage did not return recognizable quota windows")
+        self._store_quota("claude", quota)
+        return quota
+
     def refresh_codex_quota(self, timeout: float = 20.0) -> dict:
         """Read Codex quota through the official app-server JSON-RPC API."""
         argv = [str(CODEX_BIN), "app-server", "--listen", "stdio://"]
@@ -1459,6 +1568,17 @@ class Handler(BaseHTTPRequestHandler):
                 task_id, action = match.groups()
                 task = manager.stop_task(task_id) if action == "stop" else manager.continue_task(task_id, payload)
                 self._send_json({"ok": True, "task": task})
+                return
+            if parsed.path == "/api/quota/claude/refresh":
+                try:
+                    quota = manager.refresh_claude_quota()
+                except Exception as exc:
+                    self._send_json(
+                        {"ok": False, "error": str(exc)[:500], "quota": state_view(manager)["quota"]},
+                        HTTPStatus.BAD_GATEWAY,
+                    )
+                    return
+                self._send_json({"ok": True, "quota": quota})
                 return
             if parsed.path == "/api/quota/codex/refresh":
                 try:

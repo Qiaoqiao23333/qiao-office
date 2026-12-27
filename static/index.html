@@ -472,7 +472,8 @@ function tsort(a){return a.filter(Boolean).slice().sort((x,y)=>tact(y)-tact(x));
 function currentTask(ts){const order=['running','waiting_muse','waiting_approval','queued','paused_quota'];for(const s of order){const t=ts.find(x=>x.status===s);if(t)return t;}return null;}
 function tasksFor(k){const l=S0&&Array.isArray(S0.tasks)?S0.tasks:[];return tsort(l.filter(t=>t&&(t.agent===k||(!t.agent&&t.requested_agent===k))));}
 function num(v){if(typeof v==='string'&&v.trim()!=='')v=+v;return typeof v==='number'&&isFinite(v)?v:null;}
-function qRem(q){if(!q)return null;const r=num(q.remaining_percent);if(r!=null)return Math.max(0,Math.min(100,r));const u=num(q.used_percent);return u!=null?Math.max(0,Math.min(100,100-u)):null;}
+function qFresh(q){if(!q)return false;const u=tms(q.updated_at),r=tms(q.resets_at);return isFinite(u)&&Date.now()-u<15*60000&&(!isFinite(r)||r>Date.now()-300000);}
+function qRem(q){if(!q||!qFresh(q))return null;const r=num(q.remaining_percent);if(r!=null)return Math.max(0,Math.min(100,r));const u=num(q.used_percent);return u!=null?Math.max(0,Math.min(100,100-u)):null;}
 function keep(container,scroller,fn){const a=document.activeElement;const fk=a&&container.contains(a)?a.getAttribute('data-fk'):null;const st=scroller?scroller.scrollTop:0;fn();if(scroller)scroller.scrollTop=st;if(fk){const n=container.querySelector('[data-fk="'+CSS.escape(fk)+'"]');if(n)n.focus({preventScroll:true});}}
 function msg(el,t,err){el.textContent=t;el.classList.toggle('err',!!err);}
 
@@ -727,12 +728,12 @@ function applyScene(){AG.forEach(k=>{const v=derive(k),prev=vis[k];vis[k]=v;cons
 /* ---------- operations UI ---------- */
 function connUI(){const t={ok:'Connected',offline:'Disconnected',auth:'Unauthorized',connecting:'Connecting…'}[conn];$('conn').className='conn'+(conn==='ok'?' ok':conn==='connecting'?'':' bad');if($('connText').textContent!==t)$('connText').textContent=t;}
 function buildQuota(){const box=$('quota');AG.forEach(k=>{box.append(h('div',{class:'qrow'},h('span',{class:'qn'},META[k].name),h('span',{class:'qbar un',id:'qbar-'+k,role:'img','aria-label':'Remaining quota Unknown'},h('i',{id:'qfill-'+k})),h('b',{id:'qpct-'+k},'Unknown'),
- h('div',{class:'qmeta'},h('span',{id:'qreset-'+k},'Resets: Unknown'),k==='codex'?h('button',{type:'button',class:'btn sm',id:'qref',onclick:refreshCodex},'Refresh'):h('span',{id:'qsrc-'+k}))));});}
+ h('div',{class:'qmeta'},h('span',{id:'qreset-'+k},'Resets: Unknown'),k==='codex'?h('button',{type:'button',class:'btn sm',id:'qref',onclick:refreshCodex},'Refresh'):k==='claude'?h('span',null,h('span',{id:'qsrc-'+k}),' ',h('button',{type:'button',class:'btn sm',id:'qref-claude',onclick:refreshClaude},'Refresh')):h('span',{id:'qsrc-'+k}))));});}
 function renderQuota(){AG.forEach(k=>{const q=S0&&S0.quota?S0.quota[k]:null,rem=conn==='ok'?qRem(q):null,bar=$('qbar-'+k);
  const t=rem==null?'Unknown':Math.round(rem)+'% left';if($('qpct-'+k).textContent!==t)$('qpct-'+k).textContent=t;
  bar.className='qbar'+(rem==null?' un':rem<15?' cr':rem<40?' lo':'');$('qfill-'+k).style.width=(rem||0)+'%';bar.setAttribute('aria-label','Remaining quota '+t);
  const rs='Resets: '+(conn==='ok'&&q?fmt(q.resets_at):'Unknown');if($('qreset-'+k).textContent!==rs)$('qreset-'+k).textContent=rs;
- const sc=$('qsrc-'+k);if(sc){const s='Source: '+val(q&&q.source);if(sc.textContent!==s)sc.textContent=s;}});}
+ const sc=$('qsrc-'+k);if(sc){let s='Source: '+val(q&&q.source);if(k==='claude'&&q&&Array.isArray(q.windows)&&q.windows.length)s+=' · '+q.windows.map(w=>(w.label==='five_hour'?'5h':w.label==='seven_day'?'7d':txt(w.label))+' '+(num(w.remaining_percent)==null?'Unknown':Math.round(num(w.remaining_percent))+'% left')).join(' · ');if(q&&q.updated_at&&!qFresh(q))s+=' · stale';if(sc.textContent!==s)sc.textContent=s;}});}
 function taskBody(t,pre){const id=txt(t.id),b=h('div',{class:'tb'}),kv=h('dl',{class:'kv'});const add=(k,v)=>kv.append(h('dt',null,k),h('dd',null,v));
  add('Task',txt(t.prompt)||'Unknown');add('Acceptance',txt(t.acceptance)||'None');add('Agent',agentName(t.agent));if(t.requested_agent!=null)add('Requested',agentName(t.requested_agent));
  add('Status',stLabel(t.status));add('Workspace',val(t.workspace));add('Exit code',val(t.exit_code));add('Runs',val(t.run_count));
@@ -907,6 +908,7 @@ function renderAll(){connUI();applyScene();renderQuota();renderTasks();renderIns
 let toastTimer=0;const say=(t,e)=>{msg($('opsMsg'),t,e);const toast=$('toast');toast.textContent=t;toast.className=e?'err':'';toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.hidden=true;},4200);};
 async function stopTask(id){if(!confirm('Stop this task?'))return;try{await post('/api/tasks/'+encodeURIComponent(id)+'/stop',{});say('Stop requested.');}catch(e){say('Stop failed: '+e.message,1);}poll();}
 async function contTask(id){if(!confirm('Continue this task? It will run again on your local machine.'))return;try{await post('/api/tasks/'+encodeURIComponent(id)+'/continue',{manual_confirmed:true});say('Continue requested.');}catch(e){say('Continue failed: '+e.message,1);}poll();}
+async function refreshClaude(){const b=$('qref-claude');b.disabled=true;say('Refreshing Claude quota…');try{await post('/api/quota/claude/refresh',{});say('Claude quota refreshed.');}catch(e){say('Claude refresh failed: '+e.message,1);}b.disabled=false;poll();}
 async function refreshCodex(){const b=$('qref');b.disabled=true;say('Refreshing Codex quota…');try{await post('/api/quota/codex/refresh',{});say('Codex quota refreshed.');}catch(e){say('Codex refresh failed: '+e.message,1);}b.disabled=false;poll();}
 
 /* ---------- forms ---------- */

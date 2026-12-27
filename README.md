@@ -136,3 +136,7 @@ The frontend is a top-down 2.5D isometric 16-bit pixel office with three worksta
 ## In-office task board
 
 The office scene includes a clickable TASK BOARD showing the live count and first ongoing tasks. Clicking it zoom-ins to a full board listing all ongoing tasks grouped by status, with expandable details and stop actions. Unknown or stale state is labeled instead of showing fabricated tasks.
+
+## Claude quota
+
+Use Refresh beside Claude Code in the quota panel. Pixel Office runs the official `claude -p /usage` command locally, parses only the five-hour and seven-day used percentages and reset times, and displays the limiting remaining percentage plus both windows. Stale data is labeled and shown as Unknown after 15 minutes.
