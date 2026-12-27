@@ -392,7 +392,13 @@ textarea:focus-visible,input:focus-visible,select:focus-visible{outline:3px soli
      <h2 id="hNew">New task</h2>
      <form id="taskForm" novalidate>
       <label for="prompt" class="fl">Task</label>
-      <textarea id="prompt" rows="4" placeholder="Describe what the agent should do…" required></textarea>
+      <textarea id="prompt" rows="4" placeholder="Describe what the agent should do… You can also attach files, images, or voice."></textarea>
+      <div class="acts" style="margin:6px 0">
+       <button type="button" class="btn sm" id="attachBtn">Attach files</button>
+       <button type="button" class="btn sm" id="voiceBtn">Record voice</button>
+       <input type="file" id="fileInput" multiple hidden>
+      </div>
+      <div id="attachList" class="note" aria-live="polite">No attachments. Drag, drop, or paste files here too. Max 5 files, 5 MB each, 10 MB total. Voice transcription uses your browser speech service when available; audio is always saved. Claude can inspect small text attachments inline; use Muse or Codex for images/audio/large files.</div>
       <fieldset class="seg">
        <legend class="fl">Agent</legend>
        <div class="segs">
@@ -432,7 +438,7 @@ textarea:focus-visible,input:focus-visible,select:focus-visible{outline:3px soli
     <button id="simBtn" class="btn warn" type="button">Run TEST: simulated quota relay</button>
     <p id="simMsg" class="msg" role="status" aria-live="polite"></p>
     <h3>Muse bridge</h3>
-    <p class="note">SSH dispatch: verified.<br>Direct console activation bridge: not connected.</p>
+    <p class="note">SSH dispatch: verified.<br>Muse wake listener: connected (about 30 seconds).</p>
    </details>
   </div>
  </aside>
@@ -740,6 +746,8 @@ function taskBody(t,pre){const id=txt(t.id),b=h('div',{class:'tb'}),kv=h('dl',{c
  add('Switches',val(t.switch_count)+(t.switched_from?' (from '+agentName(t.switched_from)+')':''));
  add('Created',fmt(t.created_at));add('Started',fmt(t.started_at));add('Finished',fmt(t.finished_at));add('Updated',fmt(t.updated_at));add('ID',val(t.id));
  if(t.simulate_quota_test)add('Mode','TEST (simulated, no real agent CLI)');b.append(kv);
+ const atts=Array.isArray(t.attachments)?t.attachments:[];
+ if(atts.length){b.append(h('span',{class:'lbl'},'Attachments ('+atts.length+')'));const ul=h('ul',{class:'ev'});atts.forEach((a,i)=>{const li=h('li',null,txt(a.kind||'file')+': ');li.append(h('a',{href:'/api/tasks/'+id+'/attachments/'+i,download:txt(a.name)||'attachment'},txt(a.name)||'attachment'));li.append(document.createTextNode(' ('+txt(a.mime||'')+', '+val(a.size)+' bytes)'));ul.append(li);});b.append(ul);}
  if(t.error!=null&&t.error!=='')b.append(h('span',{class:'lbl'},'Error'),h('pre',{class:'pre e'},txt(t.error)));
  if(t.result!=null&&t.result!=='')b.append(h('span',{class:'lbl'},'Result'),h('pre',{class:'pre'},typeof t.result==='string'?t.result:JSON.stringify(t.result,null,2)));
  const ev=Array.isArray(t.events)?t.events:[];b.append(h('span',{class:'lbl'},'Events ('+ev.length+')'));
@@ -913,12 +921,32 @@ async function refreshCodex(){const b=$('qref');b.disabled=true;say('Refreshing 
 
 /* ---------- forms ---------- */
 let busy=false;
-function updForm(){const ag=(document.querySelector('input[name="agent"]:checked')||{}).value;$('museNote').hidden=ag!=='muse';$('sendBtn').disabled=busy||!($('prompt').value.trim()&&$('confirmChk').checked);}
-function bindForms(){bindBoard();['prompt','confirmChk'].forEach(id=>{$(id).addEventListener('input',updForm);$(id).addEventListener('change',updForm);});
+let pendingFiles=[],mediaRecorder=null,voiceChunks=[],speechRec=null;
+function fileKind(f){return f.type.startsWith('image/')?'image':f.type.startsWith('audio/')?'audio':'file';}
+function renderAttach(){const box=$('attachList');box.textContent='';if(!pendingFiles.length){box.textContent='No attachments. Drag, drop, or paste files here too. Max 5 files, 5 MB each, 10 MB total. Voice transcription uses your browser speech service when available; audio is always saved. Claude can inspect small text attachments inline; use Muse or Codex for images/audio/large files.';return;}
+ pendingFiles.forEach((f,i)=>{const row=h('div',null,(f.kind||fileKind(f))+': '+f.name+' ('+Math.max(1,Math.round(f.size/1024))+' KB) ');row.append(h('button',{type:'button',class:'btn sm',onclick:()=>{pendingFiles.splice(i,1);renderAttach();updForm();}},'Remove'));box.append(row);});}
+function addFiles(files){let added=0;for(const f of files){if(pendingFiles.length>=5){msg($('formMsg'),'At most 5 attachments.',1);break;}if(!f.size){msg($('formMsg'),'Empty file skipped: '+f.name,1);continue;}if(f.size>5*1024*1024){msg($('formMsg'),'Each attachment must be at most 5 MB: '+f.name,1);continue;}if(pendingFiles.reduce((s,x)=>s+x.size,0)+f.size>10*1024*1024){msg($('formMsg'),'Attachments must total at most 10 MB.',1);continue;}pendingFiles.push(f);added++;}renderAttach();updForm();return added;}
+function fileToAttachment(f){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve({name:f.name,mime:f.type||'application/octet-stream',kind:f.kind||fileKind(f),data_base64:String(r.result).split(',')[1]||''});r.onerror=()=>reject(new Error('Could not read '+f.name));r.readAsDataURL(f);});}
+function updForm(){const ag=(document.querySelector('input[name="agent"]:checked')||{}).value;$('museNote').hidden=ag!=='muse';$('sendBtn').disabled=busy||!(($('prompt').value.trim()||pendingFiles.length)&&$('confirmChk').checked);$('attachBtn').disabled=busy;$('voiceBtn').disabled=busy&&!(mediaRecorder&&mediaRecorder.state==='recording');}
+function bindForms(){bindBoard();renderAttach();
+ $('attachBtn').addEventListener('click',()=>$('fileInput').click());
+ $('fileInput').addEventListener('change',e=>{addFiles([...e.target.files]);e.target.value='';});
+ const form=$('taskForm');form.addEventListener('dragover',e=>e.preventDefault());form.addEventListener('drop',e=>{e.preventDefault();addFiles([...e.dataTransfer.files]);});
+ document.addEventListener('paste',e=>{if(!$('taskForm').contains(document.activeElement))return;const fs=[...(e.clipboardData?e.clipboardData.files:[])];if(fs.length)addFiles(fs);});
+ $('voiceBtn').addEventListener('click',async()=>{const btn=$('voiceBtn');
+  if(mediaRecorder&&mediaRecorder.state==='recording'){mediaRecorder.stop();if(speechRec)try{speechRec.stop();}catch(e){}return;}
+  try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});voiceChunks=[];mediaRecorder=new MediaRecorder(stream);
+   mediaRecorder.ondataavailable=e=>{if(e.data.size)voiceChunks.push(e.data);};
+   mediaRecorder.onstop=()=>{stream.getTracks().forEach(tr=>tr.stop());const blob=new Blob(voiceChunks,{type:mediaRecorder.mimeType||'audio/webm'});const ext=(blob.type.includes('mp4')?'m4a':blob.type.includes('ogg')?'ogg':'webm');const f=new File([blob],'voice-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+ext,{type:blob.type});f.kind='voice';const added=addFiles([f]);btn.textContent='Record voice';if(added)msg($('formMsg'),'Voice recorded and attached.');};
+   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+   if(SR){speechRec=new SR();speechRec.lang=navigator.language||'en-US';speechRec.interimResults=false;speechRec.onresult=e=>{const text=[...e.results].map(r=>r[0].transcript).join(' ').trim();if(text)$('prompt').value=($('prompt').value.trim()+' '+text).trim();updForm();};try{speechRec.start();}catch(e){}}
+   mediaRecorder.start();setTimeout(()=>{if(mediaRecorder&&mediaRecorder.state==='recording')mediaRecorder.stop();},120000);btn.textContent='Stop recording';msg($('formMsg'),'Recording voice… click Stop recording when done.');}
+  catch(e){msg($('formMsg'),'Microphone unavailable: '+e.message,1);}});
+['prompt','confirmChk'].forEach(id=>{$(id).addEventListener('input',updForm);$(id).addEventListener('change',updForm);});
  document.querySelectorAll('input[name="agent"]').forEach(r=>r.addEventListener('change',updForm));
  $('taskForm').addEventListener('submit',async e=>{e.preventDefault();updForm();if($('sendBtn').disabled)return;busy=true;updForm();msg($('formMsg'),'Sending…');
-  try{await post('/api/tasks',{prompt:$('prompt').value.trim(),acceptance:$('acceptance').value.trim(),agent:document.querySelector('input[name="agent"]:checked').value,manual_confirmed:$('confirmChk').checked,simulate_quota_test:false});
-   $('prompt').value='';$('acceptance').value='';$('confirmChk').checked=false;msg($('formMsg'),'Task sent.');}
+  try{const attachments=await Promise.all(pendingFiles.map(fileToAttachment));await post('/api/tasks',{prompt:$('prompt').value.trim(),acceptance:$('acceptance').value.trim(),agent:document.querySelector('input[name="agent"]:checked').value,manual_confirmed:$('confirmChk').checked,simulate_quota_test:false,attachments});
+   $('prompt').value='';$('acceptance').value='';$('confirmChk').checked=false;pendingFiles=[];renderAttach();msg($('formMsg'),'Task sent.');}
   catch(err){msg($('formMsg'),'Error: '+err.message,1);}busy=false;updForm();poll();});
  $('mqForm').addEventListener('submit',async e=>{e.preventDefault();const raw=$('mqUsed').value.trim(),n=Number(raw);
   if(raw===''||!isFinite(n)||n<0||n>100){msg($('mqMsg'),'Enter a used percent between 0 and 100.',1);return;}

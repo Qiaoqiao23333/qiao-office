@@ -11,6 +11,8 @@ Security model:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import copy
 import fcntl
 import hashlib
@@ -35,7 +37,10 @@ from urllib.parse import parse_qs, urlparse
 
 APP_VERSION = "0.1.0"
 DEFAULT_PORT = 18765
-MAX_BODY_BYTES = 64 * 1024
+MAX_BODY_BYTES = 16 * 1024 * 1024
+MAX_ATTACHMENTS = 5
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+MAX_ATTACHMENTS_TOTAL_BYTES = 10 * 1024 * 1024
 MAX_PROMPT_CHARS = 20_000
 MAX_ACCEPTANCE_CHARS = 4_000
 MAX_OUTPUT_CHARS = 60_000
@@ -562,6 +567,36 @@ class TaskManager:
         acceptance = str(payload.get("acceptance") or "").strip()
         requested = str(payload.get("agent") or "auto").strip().lower()
         simulate = payload.get("simulate_quota_test") is True
+        raw_attachments = payload.get("attachments") or []
+        if not isinstance(raw_attachments, list) or len(raw_attachments) > MAX_ATTACHMENTS:
+            raise ValueError(f"At most {MAX_ATTACHMENTS} attachments are allowed")
+        decoded_attachments = []
+        total_attachment_bytes = 0
+        for item in raw_attachments:
+            if not isinstance(item, dict):
+                raise ValueError("Each attachment must be an object")
+            name = Path(str(item.get("name") or "attachment")).name.strip()[:160] or "attachment"
+            mime = str(item.get("mime") or "application/octet-stream").split(";")[0].strip().lower()[:120]
+            if not re.fullmatch(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*", mime):
+                mime = "application/octet-stream"
+            kind = str(item.get("kind") or "file").strip().lower()
+            if kind not in {"file", "image", "audio", "voice"}:
+                kind = "file"
+            encoded = item.get("data_base64")
+            if not isinstance(encoded, str) or not encoded:
+                raise ValueError("Attachment data is missing")
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("Attachment data is not valid base64") from exc
+            if not data or len(data) > MAX_ATTACHMENT_BYTES:
+                raise ValueError("Each attachment must be between 1 byte and 5 MB")
+            total_attachment_bytes += len(data)
+            if total_attachment_bytes > MAX_ATTACHMENTS_TOTAL_BYTES:
+                raise ValueError("Attachments must total at most 10 MB")
+            decoded_attachments.append({"name": name, "mime": mime, "kind": kind, "data": data})
+        if not prompt and decoded_attachments:
+            prompt = "Review the attached multimodal input and complete the requested work."
         if not prompt:
             raise ValueError("Task cannot be empty")
         if len(prompt) > MAX_PROMPT_CHARS:
@@ -598,6 +633,36 @@ class TaskManager:
         except Exception:
             git_exit = -1
 
+        attachment_meta = []
+        if decoded_attachments:
+            attachments_dir = ensure_safe_path(self.root, workspace / "attachments")
+            used_names = set()
+            for index, item in enumerate(decoded_attachments):
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", item["name"]).strip("._") or f"attachment-{index + 1}"
+                candidate = safe_name
+                suffix = 2
+                while candidate.lower() in used_names:
+                    stem, dot, ext = safe_name.rpartition(".")
+                    candidate = f"{stem}-{suffix}.{ext}" if dot else f"{safe_name}-{suffix}"
+                    suffix += 1
+                used_names.add(candidate.lower())
+                target = attachments_dir / candidate
+                if target.is_symlink():
+                    raise ValueError("Attachment path is not safe")
+                target.write_bytes(item["data"])
+                try:
+                    target.chmod(0o600)
+                except OSError:
+                    pass
+                attachment_meta.append({
+                    "name": item["name"],
+                    "stored_name": candidate,
+                    "mime": item["mime"],
+                    "kind": item["kind"],
+                    "size": len(item["data"]),
+                    "path": f"attachments/{candidate}",
+                })
+
         task = {
             "id": task_id,
             "prompt": prompt,
@@ -618,6 +683,7 @@ class TaskManager:
             "switched_from": None,
             "simulate_quota_test": simulate,
             "workspace": f"tasks/{task_id}/workspace",
+            "attachments": attachment_meta,
             "run_count": 0,
             "git_init_exit": git_exit,
         }
@@ -849,7 +915,11 @@ class TaskManager:
                 "\nCodex mode: Read, create, or modify files only inside the current working directory. "
                 "Run appropriate local tests. In your final reply, summarize what was completed, the files, and test results."
             )
-        return common
+        attachment_lines = []
+        for item in task.get("attachments") or []:
+            attachment_lines.append("- " + json.dumps({"kind": item.get("kind","file"), "name": item.get("name","attachment"), "mime": item.get("mime","application/octet-stream"), "size": item.get("size",0), "path": item.get("path","")}, ensure_ascii=False))
+        attachment_text = ("\n\nAttached multimodal input saved in this task workspace:\n" + "\n".join(attachment_lines) + "\nInspect text/image/audio attachments when your tools allow; if you cannot inspect one, say so explicitly instead of guessing.") if attachment_lines else ""
+        return (common) + attachment_text
 
     def _run_task(self, task_id: str) -> None:
         while True:
@@ -1535,6 +1605,36 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_text("Pixel Office frontend file is missing", HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
             self._send_text(index.read_text(encoding="utf-8"), content_type="text/html; charset=utf-8")
+            return
+        attachment_match = re.fullmatch(r"/api/tasks/([0-9a-f]{32})/attachments/([0-9]+)", parsed.path)
+        if attachment_match:
+            if not self._require_auth():
+                return
+            task = self.server.manager.get_task(attachment_match.group(1))
+            attachments = (task or {}).get("attachments") or []
+            index = int(attachment_match.group(2))
+            if task is None or index >= len(attachments):
+                self._send_json({"ok": False, "error": "Attachment not found"}, HTTPStatus.NOT_FOUND)
+                return
+            item = attachments[index]
+            stored = Path(str(item.get("stored_name") or "")).name
+            task_dir = self.server.root / "tasks" / task["id"]
+            workspace_dir = task_dir / "workspace"
+            attachments_dir = workspace_dir / "attachments"
+            path = attachments_dir / stored
+            if (not stored or task_dir.is_symlink() or workspace_dir.is_symlink()
+                    or attachments_dir.is_symlink() or path.is_symlink() or not path.is_file()
+                    or path.stat().st_size > MAX_ATTACHMENT_BYTES):
+                self._send_json({"ok": False, "error": "Attachment not found"}, HTTPStatus.NOT_FOUND)
+                return
+            body = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self._security_headers()
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{stored}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if parsed.path == "/api/state":
             if not self._require_auth():

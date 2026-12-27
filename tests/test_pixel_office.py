@@ -160,6 +160,21 @@ class PixelOfficeTests(unittest.TestCase):
         self.assertEqual(quota["windows"][1]["remaining_percent"], 81.0)
         self.assertNotIn("private", app.json.dumps(quota))
 
+    def test_multimodal_attachments_recorded(self):
+        manager = app.TaskManager(self.root)
+        task = manager.create_task({
+            "prompt": "",
+            "agent": "muse",
+            "manual_confirmed": True,
+            "attachments": [
+                {"name": "note.txt", "mime": "text/plain", "kind": "file", "data_base64": app.base64.b64encode(b"hello").decode()},
+                {"name": "voice.webm", "mime": "audio/webm", "kind": "voice", "data_base64": app.base64.b64encode(b"audio").decode()},
+            ],
+        }, start=False)
+        self.assertEqual(len(task["attachments"]), 2)
+        self.assertTrue((self.root / task["workspace"] / "attachments" / "note.txt").is_file())
+        self.assertEqual(task["attachments"][1]["kind"], "voice")
+
     def test_http_security_and_simulated_task(self):
         server = app.create_server(self.root, port=0, token="test-token-123")
         port = server.server_address[1]

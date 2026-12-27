@@ -144,3 +144,7 @@ Use Refresh beside Claude Code in the quota panel. Pixel Office runs the officia
 ## Muse wake-up and usage
 
 Muse checks Pixel Office through the authorized SSH bridge about every 30 seconds. Submitting a Muse task in the console wakes Muse automatically to claim and execute it; no chat prompt is needed. Muse subscription usage is synced by Muse into the quota panel when it wakes and about every 6 hours.
+
+## Multimodal task input
+
+New tasks accept text plus up to 5 attachments (5 MB each, 10 MB total): file picker, drag-and-drop, paste, images, audio files, and in-browser voice recording. Voice audio is saved with the task; browser speech recognition adds a transcript to the text box when available. Attachments are stored under the isolated task workspace `attachments/` directory, shown in task details, and downloadable through the authenticated local console. Claude can inspect small text attachments inline; use Muse or Codex for images, audio, and larger files.
