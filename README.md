@@ -148,3 +148,40 @@ Muse checks Pixel Office through the authorized SSH bridge about every 30 second
 ## Multimodal task input
 
 New tasks accept text plus up to 5 attachments (5 MB each, 10 MB total): file picker, drag-and-drop, paste, images, audio files, and in-browser voice recording. Voice audio is saved with the task; browser speech recognition adds a transcript to the text box when available. Attachments are stored under the isolated task workspace `attachments/` directory, shown in task details, and downloadable through the authenticated local console. Claude can inspect small text attachments inline; use Muse or Codex for images, audio, and larger files.
+
+## Task board sync with qiao-office Space (option C)
+
+The Muse Space **qiao-office** and this local console show the same task board.
+Muse is the bridge (verified SSH, `museworker` only); neither side exposes a port.
+
+- `python3 muse_bridge.py sync-export [--recent 20]` prints local-origin tasks
+  (all active + most recent 20 terminal) plus a `space_mirrors` index as JSON.
+- `python3 muse_bridge.py sync-import` reads Space tasks JSON from stdin and
+  upserts read-only mirrors (`origin: "space"`, `origin_id: "space:<id>"`).
+- Stable origin IDs: local tasks are `local:<id>`, Space tasks are `space:<id>`.
+  Re-sync is idempotent: no duplicates, events merged/deduped by time+message,
+  newer `updatedAt` wins for status/result.
+- Status mapping Space→local: pending→queued, running→running,
+  waiting_approval→waiting_approval, completed→completed, failed→failed,
+  cancelled→stopped. Local→Space: queued/waiting_muse→pending, running→running,
+  waiting_approval/paused_quota→waiting_approval, stopped→cancelled,
+  failed→failed, completed→completed.
+- Mirrors are never executed: they never enter `waiting_muse`, Stop/Continue and
+  bridge claim refuse them, shutdown reconcile skips them, and they do not drive
+  agent status. The UI shows LOCAL/SPACE badges.
+- `waiting_approval` means a decision is needed; reply in the main Muse chat.
+
+## Changelog
+
+### 2026-12-28
+
+Local console (this repo): board sync with the Space, black input text on warm
+wood panels. 14 unittests pass.
+
+Muse Space **qiao-office** (source not in this repo — it lives in Muse):
+repo/project shared tables finalized as small square isometric tables
+(1.15×1.15), true 2:1 iso chairs facing center, seat below tabletop, small
+edge labels; Results / 成果验收 view (delivery status vs review verdict kept
+separate, PASS/FAIL/UNVERIFIED badges, real deliverable previews); projects
+Oji, qiao-office, and 德国求职 / DE Job Search; simplified minimal-text UI.
+Space data (tasks, quota, results) is not published here.

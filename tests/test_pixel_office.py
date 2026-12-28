@@ -316,6 +316,48 @@ class PixelOfficeTests(unittest.TestCase):
         self.assertEqual(done["status"], "completed")
         self.assertEqual(done["result"], "Bridge result")
 
+    def test_space_sync_import_idempotent_and_mirror_guards(self):
+        env = dict(os.environ); env["PIXEL_OFFICE_ROOT"] = str(self.root)
+        payload = {"tasks": [{"id": 7, "originId": "space:7", "prompt": "Space task",
+                              "status": "running", "summary": "working", "result": "",
+                              "createdAt": "2026-12-27T22:00:00Z", "updatedAt": "2026-12-27T22:01:00Z",
+                              "events": [{"createdAt": "2026-12-27T22:00:30Z", "kind": "running", "message": "started"}]}]}
+        def bridge(*args, inp=None):
+            return subprocess.run([sys.executable, str(ROOT / "muse_bridge.py"), *args],
+                                  cwd=str(ROOT), env=env, input=inp, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, timeout=10, check=False)
+        r1 = bridge("sync-import", inp=json.dumps(payload))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(json.loads(r1.stdout)["created"], 1)
+        r2 = bridge("sync-import", inp=json.dumps(payload))
+        counts = json.loads(r2.stdout)
+        self.assertEqual((counts["created"], counts["total_space_mirrors"]), (0, 1))
+        manager = app.TaskManager(self.root)
+        mirrors = [t for t in manager.store.read()["tasks"] if t.get("origin") == "space"]
+        self.assertEqual(len(mirrors), 1)
+        mirror = mirrors[0]
+        self.assertEqual(mirror["origin_id"], "space:7")
+        self.assertNotEqual(mirror["status"], "waiting_muse")
+        self.assertEqual(len([e for e in mirror["events"] if e["message"] == "started"]), 1)
+        # older update must not overwrite; newer wins
+        older = {"tasks": [dict(payload["tasks"][0], status="completed", updatedAt="2026-12-27T22:00:30Z")]}
+        bridge("sync-import", inp=json.dumps(older))
+        self.assertEqual(manager.get_task(mirror["id"])["status"], "running")
+        newer = {"tasks": [dict(payload["tasks"][0], status="completed", result="done",
+                                 updatedAt="2026-12-27T22:05:00Z")]}
+        bridge("sync-import", inp=json.dumps(newer))
+        done = manager.get_task(mirror["id"])
+        self.assertEqual((done["status"], done["result"]), ("completed", "done"))
+        # export excludes mirrors from tasks, lists them separately
+        exp = json.loads(bridge("sync-export").stdout)
+        self.assertTrue(all(t["origin_id"].startswith("local:") for t in exp["tasks"]))
+        self.assertEqual([m["origin_id"] for m in exp["space_mirrors"]], ["space:7"])
+        # mirror cannot be continued/executed locally
+        with self.assertRaises(ValueError):
+            manager.continue_task(mirror["id"], {"manual_confirmed": True})
+        with self.assertRaises(ValueError):
+            manager.stop_task(mirror["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

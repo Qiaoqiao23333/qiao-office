@@ -545,6 +545,13 @@ def git_text(workspace: Path, args: list[str]) -> str:
         return ""
 
 
+SPACE_MIRROR_ERROR = "Synced Space mirror tasks cannot be executed locally; manage them in qiao-office Space or reply in the main Muse chat."
+
+
+def is_space_mirror(task) -> bool:
+    return isinstance(task, dict) and task.get("origin") == "space"
+
+
 class TaskManager:
     def __init__(self, root: Path, store: StateStore | None = None, cli_runner=None):
         self.root = Path(root).resolve()
@@ -686,6 +693,10 @@ class TaskManager:
             "attachments": attachment_meta,
             "run_count": 0,
             "git_init_exit": git_exit,
+            "origin": "local",
+            "origin_id": f"local:{task_id}",
+            "synced_at": None,
+            "summary": "",
         }
         if simulate:
             add_event(task, "TEST: Simulated quota-exhaustion relay. No real CLI is called.")
@@ -746,7 +757,7 @@ class TaskManager:
 
         def reconcile(state):
             for task in state.get("tasks", []):
-                if task.get("status") in {"running", "queued", "waiting_approval"}:
+                if not is_space_mirror(task) and task.get("status") in {"running", "queued", "waiting_approval"}:
                     task["status"] = "stopped"
                     task["finished_at"] = now_iso()
                     add_event(task, "Console closed. Task stopped; you can continue it manually.")
@@ -772,6 +783,8 @@ class TaskManager:
         task = self.get_task(task_id)
         if task is None:
             raise KeyError(task_id)
+        if is_space_mirror(task):
+            raise ValueError(SPACE_MIRROR_ERROR)
         if task["status"] not in {"queued", "running", "waiting_muse", "waiting_approval"}:
             raise ValueError("This task cannot be stopped in its current state")
         with self._lock:
@@ -795,6 +808,9 @@ class TaskManager:
         return self._update_task(task_id, mutator)
 
     def continue_task(self, task_id: str, payload: dict) -> dict:
+        existing = self.get_task(task_id)
+        if existing is not None and is_space_mirror(existing):
+            raise ValueError(SPACE_MIRROR_ERROR)
         if not isinstance(payload, dict) or payload.get("manual_confirmed") is not True:
             raise ValueError("Manual confirmation is required to continue a task")
         with self._lock:
@@ -922,6 +938,9 @@ class TaskManager:
         return (common) + attachment_text
 
     def _run_task(self, task_id: str) -> None:
+        _t = self.get_task(task_id)
+        if _t is not None and is_space_mirror(_t):
+            return
         while True:
             task = self.get_task(task_id)
             if task is None:
@@ -1424,6 +1443,8 @@ def state_view(manager: TaskManager) -> dict:
     tasks = sorted(state.get("tasks", []), key=lambda t: t.get("created_at") or "", reverse=True)
     agent_status = {"muse": "idle", "claude": "idle", "codex": "idle"}
     for task in tasks:
+        if is_space_mirror(task):
+            continue
         agent = task.get("agent")
         if agent not in agent_status:
             continue
